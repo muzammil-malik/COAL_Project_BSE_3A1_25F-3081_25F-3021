@@ -1203,10 +1203,10 @@ StateTitle:
     mov  dx, 36
     call DrawLargeCenteredText
     mov  si, TextSubtitle
-    mov  dx, 54
+    mov  dx, 65
     call DrawCenteredText
     mov  si, TextControls
-    mov  dx, 141
+    mov  dx, 130
     call DrawCenteredText
     mov  si, TextStart
     cmp  byte [menu_choice], 0
