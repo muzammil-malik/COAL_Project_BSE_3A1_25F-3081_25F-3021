@@ -2,6 +2,11 @@ bits 16
 cpu 8086
 org 100h
 
+; Build with -DDEMO_KEYS=1 to enable F1 (5 seconds) and F2 (99 coins).
+%ifndef DEMO_KEYS
+%define DEMO_KEYS 0
+%endif
+
 ; Display and level dimensions (Appendix A.1).
 SCREEN_WIDTH    equ 320
 SCREEN_HEIGHT   equ 200
@@ -24,6 +29,7 @@ COLOR_HERO        equ 11
 COLOR_ENEMY       equ 4
 COLOR_TEXT        equ 15
 COLOR_HUD         equ 1
+COLOR_GOLD        equ 14
 
 ; Keyboard make codes (Appendix A.3).
 KEY_LEFT        equ 4Bh
@@ -37,10 +43,8 @@ KEY_P           equ 19h
 KEY_ENTER       equ 1Ch
 KEY_ESC         equ 01h
 KEY_COUNT       equ 128
-KEY_A           equ 1Eh
-KEY_D           equ 20h
-KEY_COMMA       equ 33h
-KEY_PERIOD      equ 34h
+KEY_F1          equ 3Bh
+KEY_F2          equ 3Ch
 
 ; Game limits (Appendix A.4).
 START_LIVES     equ 3
@@ -157,19 +161,6 @@ key_pressed     times KEY_COUNT db 0
 old_keyboard_offset dw 0
 old_keyboard_segment dw 0
 
-; Scan code, ASCII character for one-shot preview commands.
-preview_commands:
-    db KEY_P, 'p', 1Fh, 's', 26h, 'l', 2Fh, 'v'
-    db 13h, 'r', 31h, 'n', 32h, 'm', 30h, 'b'
-    db KEY_ENTER, 13
-PREVIEW_COMMAND_COUNT equ ($ - preview_commands) / 2
-
-; Preview swatches, in display order from left to right.
-preview_colors  db COLOR_SKY, COLOR_GROUND, COLOR_BRICK, COLOR_PIPE
-                db COLOR_HERO, COLOR_ENEMY, COLOR_TEXT, COLOR_HUD
-                db COLOR_TRANSPARENT
-PREVIEW_COUNT   equ $ - preview_colors
-
 ; Appendix A.2 tile codes. Table order matches the codes.
 TILE_SKY       equ 0
 TILE_GROUND    equ 1
@@ -186,28 +177,20 @@ TILE_COIN      equ 11
 TILE_FLAG      equ 12
 TILE_HUD       equ 13
 MAP_BYTES      equ LEVEL_COLUMNS * LEVEL_ROWS
-VISIBLE_COLS   equ SCREEN_WIDTH / TILE_SIZE
-LAST_WINDOW    equ LEVEL_COLUMNS - VISIBLE_COLS
 ENEMY_GOOMBA   equ 1
 ENEMY_KOOPA    equ 2
 
 tile_colors db COLOR_SKY, COLOR_GROUND, COLOR_BRICK
             db 14, 13, 8, COLOR_PIPE, COLOR_PIPE, COLOR_PIPE, COLOR_PIPE
             db 6, 14, 15, COLOR_HUD
-preview_column dw 0
 
 ; Whole-pixel camera state. Module 9 can supply the integer part of x.
 HERO_START_X    equ 32
 HERO_MAX_X      equ WORLD_WIDTH - TILE_SIZE
 camera_x        dw 0
 hero_preview_flags dw 0
-camera_paused   db 0
 FRAME_WORDS    equ SCREEN_WIDTH * SCREEN_HEIGHT / 2
 FRAME_PARAS    equ SCREEN_WIDTH * SCREEN_HEIGHT / 16
-PAGE_MAP       equ 0
-PAGE_SPRITES   equ 1
-PAGE_PALETTE   equ 2
-PAGE_BUFFER_DEMO equ 3
 frame_segment  dw 0
 last_tick      dw 0
 STATE_TITLE     equ 0
@@ -233,8 +216,6 @@ flag_awards     dw 5000,5000,2000,800,400,400,100
 timer_ticks    dw 0
 old_timer      dw 0, 0
 preview_phase  dw 0
-preview_page   db PAGE_MAP
-demo_x         dw 0
 allocation_error db 'Unable to reserve the 64000-byte frame buffer.',13,10,'$'
 
 ; Initial enemy placements: type, world x and top y (words).
@@ -265,11 +246,6 @@ working_map times MAP_BYTES db 0
 
 SPRITE_MIRROR equ 1
 SPRITE_HIDE   equ 2
-sprite_index  dw 0
-sprite_x      dw 144
-sprite_y      dw 132
-sprite_flags  dw 0
-sprite_blink  db 0
 
 sprite_addresses:
     dw SpriteSmallStand
@@ -284,7 +260,6 @@ sprite_addresses:
     dw SpriteShell
     dw SpriteMushroom
     dw SpriteCoin
-SPRITE_COUNT equ ($ - sprite_addresses) / 2
 
 ; Each sprite starts with its height, then 16 index bytes per row.
 SpriteSmallStand:
@@ -577,6 +552,7 @@ Start:
     int  10h
     push cs
     pop  ds
+    call SetSceneryPalette
 
     call ResetMap
     call ResetCamera
@@ -726,82 +702,6 @@ FillRect:
     pop  bp
     ret  10
 
-; ShowColorTest
-; Inputs: DS = project data, ES = VGA segment.
-; Outputs: palette swatches and four corner pixels. Changes: flags only.
-ShowColorTest:
-    push ax
-    push bx
-    push cx
-    push dx
-    push si
-
-    ; Gray board makes both the white and black swatches visible.
-    mov  ax, 8
-    push ax
-    mov  ax, 56
-    push ax
-    mov  ax, 304
-    push ax
-    mov  ax, 72
-    push ax
-    mov  ax, 8
-    push ax
-    call FillRect
-
-    mov  si, preview_colors
-    mov  bx, 16
-    mov  cx, PREVIEW_COUNT
-.swatch:
-    xor  ax, ax
-    mov  al, [si]
-    push ax
-    mov  ax, 32
-    push ax
-    mov  ax, 24
-    push ax
-    mov  ax, 84
-    push ax
-    push bx
-    call FillRect
-    inc  si
-    add  bx, 32
-    loop .swatch
-
-    ; Test both legal endpoint coordinates on each axis.
-    mov  ax, COLOR_TEXT
-    xor  bx, bx
-    xor  dx, dx
-    push ax
-    push dx
-    push bx
-    call PutPixel
-
-    mov  bx, SCREEN_WIDTH - 1
-    push ax
-    push dx
-    push bx
-    call PutPixel
-
-    mov  dx, SCREEN_HEIGHT - 1
-    push ax
-    push dx
-    push bx
-    call PutPixel
-
-    xor  bx, bx
-    push ax
-    push dx
-    push bx
-    call PutPixel
-
-    pop  si
-    pop  dx
-    pop  cx
-    pop  bx
-    pop  ax
-    ret
-
 ; ResetMap
 ; Inputs: DS = project segment. Copies original map into working map.
 ; Outputs: working map reset. Changes: none, including flags.
@@ -856,124 +756,114 @@ GetTile:
     pop  bp
     ret  4
 
-; DrawTile(x, y, tile)
-; Inputs: screen x, screen y, tile code at [bp+4..8]; ES = target.
-; Outputs: one tile, with special details for boxes, coins and flag.
-; Changes: flags only.
+; DrawTile(x, y, tile): draw opaque terrain or transparent tile details.
 DrawTile:
     push bp
     mov  bp, sp
     push ax
     push bx
-    push dx
     mov  bx, [bp+8]
-    cmp  bx, TILE_HUD
-    jbe  .valid_tile
-    jmp  near .done
-.valid_tile:
-    mov  dx, TILE_SIZE
-    xor  ax, ax
-    mov  al, [tile_colors+bx]
-    cmp  bx, TILE_COIN
-    je   .sky
+    or   bx, bx
+    jz   .done
     cmp  bx, TILE_FLAG
-    jne  .background
-.sky:
-    mov  ax, COLOR_SKY
-.background:
+    ja   .done
+    cmp  bx, TILE_FLAG
+    je   .flag
+    cmp  bx, TILE_COIN
+    je   .coin
+    shl  bx, 1
+    mov  ax, [tile_art+bx]
+    cmp  bx, TILE_GROUND*2
+    jne  .terrain
+    cmp  word [bp+6], FLOOR_REFERENCE
+    je   .terrain
+    mov  ax, ArtDirt
+.terrain:
     push ax
-    push dx
-    push dx
     push word [bp+6]
     push word [bp+4]
-    call FillTileRect
-
-    cmp  bx, TILE_COIN
-    je   .detail
-    cmp  bx, TILE_FLAG
-    je   .pole
-    cmp  bx, TILE_COIN_BOX
-    je   .detail
-    cmp  bx, TILE_POWER_BOX
-    jne  .done
-.detail:
-    ; A small contrasting mark identifies an interactive tile.
-    xor  ax, ax
-    mov  al, [tile_colors+bx]
-    cmp  bx, TILE_COIN_BOX
-    jb   .draw_detail
-    cmp  bx, TILE_POWER_BOX
-    ja   .draw_detail
-    mov  ax, COLOR_TEXT
-.draw_detail:
-    push ax
-    mov  ax, 12
-    push ax
-    mov  ax, 4
-    push ax
-    mov  ax, [bp+6]
-    add  ax, 2
-    push ax
-    mov  ax, [bp+4]
-    add  ax, 6
-    push ax
-    call FillTileRect
+    call BlitTile
     jmp  .done
-.pole:
-    mov  ax, COLOR_TEXT
-    push ax
-    push dx
-    mov  ax, 2
+.flag:
+    mov  ax, ArtPole
+    cmp  word [bp+6], 2*TILE_SIZE
+    jne  .detail
+    mov  ax, ArtBanner
+    jmp  .detail
+.coin:
+    mov  ax, SpriteCoin
+.detail:
+    xor  bx, bx
+    push bx
     push ax
     push word [bp+6]
-    mov  ax, [bp+4]
-    add  ax, 7
-    push ax
-    call FillTileRect
+    push word [bp+4]
+    call DrawSprite
 .done:
-    pop  dx
     pop  bx
     pop  ax
     pop  bp
     ret  6
 
-; FillTileRect(x, y, width, height, color)
-; Inputs: five stack words and ES target. Clips horizontal tile edges.
-; Outputs: visible part drawn via FillRect. Changes: flags only.
-FillTileRect:
+; BlitTile(x, y, bitmap): clip the visible columns once, then copy rows.
+; DS points to the bitmap, ES to the frame buffer. Terrain is opaque.
+BlitTile:
     push bp
     mov  bp, sp
+    pushf
     push ax
     push bx
     push cx
+    push dx
+    push si
+    push di
     mov  bx, [bp+4]
-    mov  cx, [bp+8]
-    or   bx, bx
-    jns  .right
-    add  cx, bx                 ; discard columns left of the viewport
+    mov  si, [bp+8]
+    mov  dx, TILE_SIZE
+    test bx, bx
+    jns  .right_edge
+    add  dx, bx
     jle  .done
+    sub  si, bx
     xor  bx, bx
-.right:
+.right_edge:
     cmp  bx, SCREEN_WIDTH
     jae  .done
     mov  ax, SCREEN_WIDTH
     sub  ax, bx
-    cmp  cx, ax
-    jbe  .draw
-    mov  cx, ax
-.draw:
-    push word [bp+12]
-    push word [bp+10]
-    push cx
+    cmp  dx, ax
+    jbe  .offset
+    mov  dx, ax
+.offset:
     push word [bp+6]
     push bx
-    call FillRect
+    call PixelOffset
+    mov  di, ax
+    mov  ax, TILE_SIZE
+    sub  ax, dx
+    mov  bx, SCREEN_WIDTH
+    sub  bx, dx
+    cld
+    push bp
+    mov  bp, TILE_SIZE
+.row:
+    mov  cx, dx
+    rep  movsb
+    add  si, ax
+    add  di, bx
+    dec  bp
+    jnz  .row
+    pop  bp
 .done:
+    pop  di
+    pop  si
+    pop  dx
     pop  cx
     pop  bx
     pop  ax
+    popf
     pop  bp
-    ret  10
+    ret  6
 
 ; DrawMap(camera_pixels)
 ; Inputs: camera position in pixels at [bp+4], ES = target.
@@ -1168,135 +1058,6 @@ DrawPreviewEnemies:
     pop  bp
     ret  2
 
-; DrawSpriteGallery(phase)
-; Inputs: phase word at [bp+4], DS project segment, ES target.
-; Outputs: all poses and selected sprite. Changes: flags only.
-DrawSpriteGallery:
-    push bp
-    mov  bp, sp
-    push ax
-    push bx
-    push cx
-    push dx
-    push si
-    mov  ax, COLOR_SKY
-    push ax
-    mov  ax, SCREEN_HEIGHT
-    push ax
-    mov  ax, SCREEN_WIDTH
-    push ax
-    xor  ax, ax
-    push ax
-    push ax
-    call FillRect
-
-    mov  bx, 12
-    mov  dx, 40
-    mov  cx, SPRITE_COUNT
-    mov  si, sprite_addresses
-.pose:
-    xor  ax, ax
-    push ax
-    push word [si]
-    push dx
-    push bx
-    call DrawSprite
-    add  si, 2
-    add  bx, 25
-    loop .pose
-
-    mov  bx, [sprite_index]
-    shl  bx, 1
-    mov  ax, [sprite_flags]
-    cmp  byte [sprite_blink], 0
-    je   .selected
-    test word [bp+4], 1
-    jz   .selected
-    or   ax, SPRITE_HIDE
-.selected:
-    push ax
-    push word [sprite_addresses+bx]
-    push word [sprite_y]
-    push word [sprite_x]
-    call DrawSprite
-
-    pop  si
-    pop  dx
-    pop  cx
-    pop  bx
-    pop  ax
-    pop  bp
-    ret  2
-
-
-; UpdateSpritePreview(key)
-; Input: BIOS key word at [bp+4]. Output: updated gallery test controls.
-; Changes: flags only.
-UpdateSpritePreview:
-    push bp
-    mov  bp, sp
-    push ax
-    mov  ax, [bp+4]
-    cmp  ah, KEY_LEFT
-    je   .left
-    cmp  ah, KEY_RIGHT
-    je   .right
-    cmp  ah, KEY_UP
-    je   .up
-    cmp  ah, KEY_DOWN
-    jne  .letter
-    jmp  near .down
-.letter:
-    or   al, 20h
-    cmp  al, 'm'
-    jne  .check_blink
-    xor  word [sprite_flags], SPRITE_MIRROR
-    jmp  near .done
-.check_blink:
-    cmp  al, 'b'
-    jne  .check_next
-    xor  byte [sprite_blink], 1
-    jmp  near .done
-.check_next:
-    cmp  al, 'n'
-    je   .next_sprite
-    jmp  near .done
-.next_sprite:
-    inc  word [sprite_index]
-    cmp  word [sprite_index], SPRITE_COUNT
-    jb   .keep_index
-    mov  word [sprite_index], 0
-.keep_index:
-    jmp  near .done
-.left:
-    sub  word [sprite_x], 4
-    cmp  word [sprite_x], -16
-    jge  .done
-    mov  word [sprite_x], SCREEN_WIDTH
-    jmp  .done
-.right:
-    add  word [sprite_x], 4
-    cmp  word [sprite_x], SCREEN_WIDTH
-    jle  .done
-    mov  word [sprite_x], -16
-    jmp  .done
-.up:
-    sub  word [sprite_y], 4
-    cmp  word [sprite_y], -32
-    jge  .done
-    mov  word [sprite_y], SCREEN_HEIGHT
-    jmp  .done
-.down:
-    add  word [sprite_y], 4
-    cmp  word [sprite_y], SCREEN_HEIGHT
-    jle  .done
-    mov  word [sprite_y], -32
-    jmp  .done
-.done:
-    pop  ax
-    pop  bp
-    ret  2
-
 ; ClearFrame(color)
 ; Inputs: word color at [bp+4], ES = frame buffer.
 ; Output: 64000 cleared bytes. Changes: none.
@@ -1436,16 +1197,23 @@ StateTitle:
     mov  byte [game_state], STATE_EXIT
     ret
 .draw:
-    call DrawPanel
+    call DrawTitleScene
+    call DrawMenuHighlight
     mov  si, TextTitle
-    mov  dx, 67
+    mov  dx, 36
+    call DrawLargeCenteredText
+    mov  si, TextSubtitle
+    mov  dx, 54
+    call DrawCenteredText
+    mov  si, TextControls
+    mov  dx, 141
     call DrawCenteredText
     mov  si, TextStart
     cmp  byte [menu_choice], 0
     jne  .start_row
     mov  si, TextStartSelected
 .start_row:
-    mov  dx, 96
+    mov  dx, 92
     call DrawCenteredText
     mov  si, TextExit
     cmp  byte [menu_choice], 1
@@ -1487,6 +1255,9 @@ StatePlaying:
     mov  byte [game_state], STATE_PAUSED
     jmp  DrawPausedWorld
 .update:
+%if DEMO_KEYS
+    call HandleDemoKeys
+%endif
     call UpdateHeroPhysics
     call UpdateEnemies
     call ResolveEnemyContacts
@@ -1536,8 +1307,8 @@ DrawPausedWorld:
     call DrawGameWorld
     call DrawPanelBox
     mov  si, TextPaused
-    mov  dx, 95
-    jmp  DrawCenteredText
+    mov  dx, 94
+    jmp  DrawLargeCenteredText
 
 ; Reduce a transition timer with saturation. ZF=1 when it expires.
 CountStateTicks:
@@ -1749,6 +1520,8 @@ CheckEndEnter:
     ret
 
 NewGame:
+    mov  byte [key_pressed+KEY_F1], 0
+    mov  byte [key_pressed+KEY_F2], 0
     mov  word [score_low], 0
     mov  word [score_high], 0
     mov  byte [coin_count], 0
@@ -1775,9 +1548,10 @@ DrawGameWorld:
     jmp  DrawGameHUD
 
 DrawWorldBackground:
-    xor  ax, ax
+    mov  ax, COLOR_SKY
     push ax
     call ClearFrame
+    call DrawScenery
     push word [camera_x]
     call DrawMap
     push word [camera_x]
@@ -1819,8 +1593,8 @@ DrawEndPanel:
 
 DrawMessagePanel:
     call DrawPanel
-    mov  dx, 90
-    jmp  DrawCenteredText
+    mov  dx, 85
+    jmp  DrawLargeCenteredText
 
 DrawPanel:
     mov  ax, COLOR_SKY
@@ -1853,6 +1627,13 @@ DrawPanelBox:
 
 ; Draw zero-terminated text, centred at screen x=160. SI=text, DX=y.
 DrawCenteredText:
+    push bp
+    mov  bp, 1
+    jmp  .render
+.large:
+    push bp
+    mov  bp, 2
+.render:
     push ax
     push bx
     push cx
@@ -1868,6 +1649,10 @@ DrawCenteredText:
     jmp  .length
 .start:
     shl  cx, 1
+    cmp  bp, 2
+    jne  .left
+    shl  cx, 1
+.left:
     mov  bx, 160
     sub  bx, cx
 .char:
@@ -1882,8 +1667,7 @@ DrawCenteredText:
 .symbol:
     cmp  al, '>'
     je   .arrow
-    add  bx, 4
-    jmp  .char
+    jmp  .advance
 .arrow:
     mov  al, 26
 .glyph:
@@ -1895,9 +1679,20 @@ DrawCenteredText:
     push si
     lea  si, [di+menu_font]
     mov  ax, 4
+    cmp  bp, 2
+    je   .large_glyph
     call DrawHUDGlyph
+    jmp  .glyph_done
+.large_glyph:
+    call DrawLargeGlyph
+.glyph_done:
     pop  si
+.advance:
     add  bx, 4
+    cmp  bp, 2
+    jne  .next
+    add  bx, 4
+.next:
     jmp  .char
 .done:
     pop  di
@@ -1905,9 +1700,15 @@ DrawCenteredText:
     pop  cx
     pop  bx
     pop  ax
+    pop  bp
     ret
 
+DrawLargeCenteredText:
+    jmp  DrawCenteredText.large
+
 TextTitle         db 'SUPER MARIO ENGINE',0
+TextSubtitle      db 'COAL GROUP SEVENTEEN',0
+TextControls      db 'ARROWS MOVE   SPACE JUMP   SHIFT RUN',0
 TextStart         db '  START',0
 TextStartSelected db '> START',0
 TextExit          db '  EXIT',0
@@ -1980,91 +1781,12 @@ DrawCameraHero:
     pop  ax
     ret
 
-; HandlePreviewKey(key)
-; Input: BIOS key word at [bp+4]. Outputs: selected preview and its state.
-; Changes: flags only.
-HandlePreviewKey:
-    push bp
-    mov  bp, sp
-    push ax
-    mov  ax, [bp+4]
-    or   al, 20h
-    cmp  al, 'p'
-    jne  .check_sprites
-    mov  byte [preview_page], PAGE_PALETTE
-    jmp  near .done
-.check_sprites:
-    cmp  al, 's'
-    jne  .check_world
-    mov  byte [preview_page], PAGE_SPRITES
-    jmp  .done
-.check_world:
-    cmp  al, 'l'
-    jne  .check_demo
-    mov  byte [preview_page], PAGE_MAP
-    jmp  .done
-.check_demo:
-    cmp  al, 'v'
-    jne  .dispatch
-    mov  byte [preview_page], PAGE_BUFFER_DEMO
-    jmp  .done
-.dispatch:
-    cmp  al, 'r'
-    jne  .page_keys
-    call ClearMovementKeys
-    mov  byte [preview_page], PAGE_MAP
-    call ResetMap
-    call ResetCamera
-    call ResetEnemies
-    call ResetMushrooms
-    call ResetGameClock
-    mov  word [preview_column], 0
-    mov  byte [coin_count], 0
-    mov  word [score_low], 0
-    mov  word [score_high], 0
-    mov  byte [lives], START_LIVES
-    jmp  near .done
-.page_keys:
-    cmp  byte [preview_page], PAGE_PALETTE
-    je   .done
-    cmp  byte [preview_page], PAGE_SPRITES
-    jne  .check_edit
-    push word [bp+4]
-    call UpdateSpritePreview
-    jmp  .done
-.check_edit:
-    cmp  byte [preview_page], PAGE_BUFFER_DEMO
-    jne  .camera_keys
-    cmp  ah, KEY_LEFT
-    jne  .demo_right
-    cmp  word [preview_column], 0
-    je   .done
-    dec  word [preview_column]
-    jmp  .done
-.demo_right:
-    cmp  ah, KEY_RIGHT
-    jne  .done
-    cmp  word [preview_column], LAST_WINDOW
-    je   .done
-    inc  word [preview_column]
-    jmp  .done
-.camera_keys:
-    cmp  al, 13
-    jne  .done
-    xor  byte [camera_paused], 1
-.done:
-    pop  ax
-    pop  bp
-    ret  2
-
 ; Clear stale movement state when restarting the preview.
 ClearMovementKeys:
     pushf
     cli
     mov  byte [key_state+KEY_LEFT], 0
     mov  byte [key_state+KEY_RIGHT], 0
-    mov  byte [key_state+KEY_A], 0
-    mov  byte [key_state+KEY_D], 0
     popf
     ret
 
@@ -2091,7 +1813,6 @@ ResetCamera:
     mov  byte [last_direction], 1
     mov  byte [key_pressed+KEY_SPACE], 0
     mov  word [hero_preview_flags], 0
-    mov  byte [camera_paused], 0
     ret
 
 ; UpdateCamera(proposed_x)
@@ -2243,112 +1964,12 @@ KeyboardISR:
     pop  ax
     iret
 
-; PollPreviewKeys
-; Read press events for commands, then read the held keys for movement.
-; XCHG takes and clears an event in one instruction. Preserves registers.
-PollPreviewKeys:
-    push ax
-    push bx
-    push cx
-    push si
-
-    mov  si, preview_commands
-    mov  cx, PREVIEW_COMMAND_COUNT
-.command:
-    xor  bx, bx
-    mov  bl, [si]
-    xor  al, al
-    xchg al, [key_pressed+bx]
-    or   al, al
-    jz   .next_command
-    xor  ah, ah
-    mov  al, [si+1]
-    push ax
-    call HandlePreviewKey
-.next_command:
-    add  si, 2
-    loop .command
-
-    cmp  byte [preview_page], PAGE_MAP
-    je   .done
-    mov  ah, KEY_UP
-    cmp  byte [key_state+KEY_UP], 0
-    jne  .send
-    mov  ah, KEY_DOWN
-    cmp  byte [key_state+KEY_DOWN], 0
-    jne  .send
-    mov  ah, KEY_LEFT
-    cmp  byte [key_state+KEY_LEFT], 0
-    jne  .send
-    mov  ah, KEY_RIGHT
-    cmp  byte [key_state+KEY_RIGHT], 0
-    je   .done
-.send:
-    xor  al, al
-    push ax
-    call HandlePreviewKey
-.done:
-    pop  si
-    pop  cx
-    pop  bx
-    pop  ax
-    ret
-
 ; ReadShiftHeld
 ; DS = program data. Returns AL = 1 if either Shift is held.
 ReadShiftHeld:
     mov  al, [key_state+KEY_LEFT_SHIFT]
     or   al, [key_state+KEY_RIGHT_SHIFT]
     ret
-
-; DrawKeyboardIndicators
-; Three boxes in the HUD: Right, either Shift, Space (left to right).
-; A bright green box means that key is held. Preserves registers.
-DrawKeyboardIndicators:
-    pushf
-    cld
-    push ax
-    push bx
-    push cx
-    push si
-    mov  bx, 8
-    mov  si, .codes
-    mov  cx, 3
-.box:
-    lodsb
-    xor  ah, ah
-    push bx
-    mov  bx, ax
-    mov  al, [key_state+bx]
-    cmp  bx, KEY_LEFT_SHIFT
-    jne  .choose_color
-    call ReadShiftHeld
-.choose_color:
-    or   al, al
-    mov  ax, 8
-    jz   .draw
-    mov  ax, 10
-.draw:
-    pop  bx
-    push ax
-    mov  ax, 8
-    push ax
-    mov  ax, 12
-    push ax
-    mov  ax, 4
-    push ax
-    push bx
-    call FillRect
-    add  bx, 16
-    loop .box
-    pop  si
-    pop  cx
-    pop  bx
-    pop  ax
-    popf
-    ret
-.codes:
-    db KEY_RIGHT, KEY_LEFT_SHIFT, KEY_SPACE
 
 ; Save and hook the BIOS user timer vector. DS = project data.
 ; Keeps the original BIOS timer rate and IRQ0 processing.
@@ -2596,6 +2217,7 @@ LabelHEALTH:
     db 255
 HeartFilled db 10,31,31,14,4,255
 HeartEmpty  db 10,21,17,10,4,255
+hud_glyph_color dw COLOR_TEXT
 
 ; DrawHUDLabel(x, bitmap): draw a run of 3x5 glyphs at y=0.
 DrawHUDLabel:
@@ -2640,7 +2262,7 @@ DrawHUDGlyph:
 .column:
     test cl, al
     jz   .next
-    mov  di, COLOR_TEXT
+    mov  di, [hud_glyph_color]
     push di
     push dx
     push bx
@@ -2759,22 +2381,27 @@ DrawGameHUD:
     push ax
     call DrawHUDNumber
 
+    mov  word [hud_glyph_color], COLOR_TEXT
     mov  si, HeartEmpty
     cmp  byte [hero_hp], 1
     jb   .first
+    mov  word [hud_glyph_color], 12
     mov  si, HeartFilled
 .first:
     mov  bx, 277
     mov  dx, 8
     mov  ax, 16
     call DrawHUDGlyph
+    mov  word [hud_glyph_color], COLOR_TEXT
     mov  si, HeartEmpty
     cmp  byte [hero_hp], 2
     jb   .second
+    mov  word [hud_glyph_color], 12
     mov  si, HeartFilled
 .second:
     mov  bx, 286
     call DrawHUDGlyph
+    mov  word [hud_glyph_color], COLOR_TEXT
     pop  si
     pop  dx
     pop  bx
@@ -3844,6 +3471,515 @@ DrawCoinPop:
     pop  ax
 .done:
     ret
+
+tile_art:
+    dw 0, ArtGrass, ArtBrick, ArtCoinBox, ArtPowerBox, ArtEmpty
+    dw ArtPipeTL, ArtPipeTR, ArtPipeBL, ArtPipeBR, ArtStair
+ArtDirt:
+    db 6,32,32,33,32,32,32,32,32,6,32,33,32,32,32,32
+    db 32,32,32,6,32,32,32,33,32,32,32,32,6,32,32,33
+    db 32,32,32,33,32,32,6,32,32,32,32,33,32,32,33,6
+    db 32,32,6,32,32,32,32,33,32,6,33,32,32,32,32,32
+    db 32,32,32,33,32,6,33,32,32,32,32,32,6,32,33,32
+    db 32,6,33,32,32,32,32,32,6,32,33,32,32,32,32,6
+    db 32,32,32,32,6,32,33,32,32,32,32,6,32,32,33,32
+    db 32,32,33,32,32,32,32,6,32,32,33,32,32,33,6,32
+    db 32,6,32,32,32,32,33,32,32,33,6,32,32,32,32,32
+    db 32,32,33,32,6,33,32,32,32,32,32,32,32,6,32,32
+    db 6,33,32,32,32,32,32,6,32,33,32,32,32,32,32,32
+    db 32,32,32,6,32,33,32,32,32,32,6,32,32,33,32,32
+    db 32,33,32,32,32,32,6,32,32,33,32,32,33,6,32,32
+    db 32,32,6,32,32,33,32,32,33,6,32,32,32,32,32,32
+    db 32,33,32,32,33,6,32,32,32,32,32,32,6,32,32,32
+    db 33,32,32,32,32,32,32,32,6,32,32,32,32,32,32,6
+ArtGrass:
+    db 38,38,38,38,38,38,38,38,38,38,38,38,38,38,38,38
+    db 10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10
+    db 10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10
+    db 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2
+    db 2,32,32,33,32,2,33,32,32,32,2,32,6,32,33,2
+    db 32,6,33,32,32,32,32,32,6,32,33,32,32,32,32,6
+    db 32,32,32,32,6,32,33,32,32,32,32,6,32,32,33,32
+    db 32,32,33,32,32,32,32,6,32,32,33,32,32,33,6,32
+    db 32,6,32,32,32,32,33,32,32,33,6,32,32,32,32,32
+    db 32,32,33,32,6,33,32,32,32,32,32,32,32,6,32,32
+    db 6,33,32,32,32,32,32,6,32,33,32,32,32,32,32,32
+    db 32,32,32,6,32,33,32,32,32,32,6,32,32,33,32,32
+    db 32,33,32,32,32,32,6,32,32,33,32,32,33,6,32,32
+    db 32,32,6,32,32,33,32,32,33,6,32,32,32,32,32,32
+    db 32,33,32,32,33,6,32,32,32,32,32,32,6,32,32,32
+    db 33,32,32,32,32,32,32,32,6,32,32,32,32,32,32,6
+ArtBrick:
+    db 12,12,12,12,12,12,12,4,12,12,12,12,12,12,12,4
+    db 12,6,36,6,6,6,6,4,12,6,6,6,6,6,6,4
+    db 12,36,6,6,6,6,6,4,12,6,6,6,6,6,36,4
+    db 12,6,6,6,6,36,6,4,12,6,6,6,6,6,6,4
+    db 12,6,6,6,6,6,6,4,12,6,6,6,6,6,6,4
+    db 12,6,6,36,6,6,6,4,12,6,6,6,6,6,6,4
+    db 12,6,6,6,6,6,6,4,12,36,6,6,6,6,6,4
+    db 4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4
+    db 12,12,12,4,12,12,12,12,12,12,12,4,12,12,12,12
+    db 6,6,6,4,12,6,36,6,6,6,6,4,12,6,6,6
+    db 6,6,6,4,12,6,6,6,36,6,6,4,12,6,6,6
+    db 6,6,6,4,12,6,6,6,6,6,6,4,12,6,6,6
+    db 6,6,6,4,12,6,6,6,6,6,6,4,12,6,6,6
+    db 6,6,6,4,12,6,6,6,6,6,6,4,12,6,6,6
+    db 6,6,36,4,12,6,6,6,6,6,6,4,12,6,6,36
+    db 4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4
+ArtCoinBox:
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6
+    db 6,14,14,14,14,14,14,14,14,14,14,14,14,14,14,6
+    db 6,14,34,34,34,34,34,34,34,34,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,34,34,34,34,34,34,34,4,6
+    db 6,14,34,34,34,34,15,15,15,15,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,34,34,15,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,34,15,34,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,15,34,34,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,34,34,34,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,15,34,34,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,34,34,34,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,34,34,34,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,34,34,34,34,34,34,34,4,6
+    db 6,14,34,34,34,34,34,34,34,34,34,34,34,34,4,6
+    db 6,14,4,4,4,4,4,4,4,4,4,4,4,4,4,6
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6
+ArtPowerBox:
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6
+    db 6,14,14,14,14,14,14,14,14,14,14,14,14,14,14,6
+    db 6,14,35,35,35,35,35,35,35,35,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,35,35,35,35,35,35,35,4,6
+    db 6,14,35,35,35,35,15,15,15,15,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,35,35,15,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,35,15,35,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,15,35,35,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,35,35,35,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,15,35,35,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,35,35,35,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,35,35,35,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,35,35,35,35,35,35,35,4,6
+    db 6,14,35,35,35,35,35,35,35,35,35,35,35,35,4,6
+    db 6,14,4,4,4,4,4,4,4,4,4,4,4,4,4,6
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6
+ArtEmpty:
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6
+    db 6,8,8,8,8,8,8,8,8,8,8,8,8,8,8,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,8,33,33,33,33,33,33,33,33,33,33,33,33,33,6
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6
+ArtPipeTL:
+    db 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2
+    db 2,38,38,38,38,38,38,38,38,38,38,38,38,38,38,38
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2
+ArtPipeTR:
+    db 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2
+    db 38,38,38,38,38,38,38,38,38,38,38,38,38,38,38,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2
+ArtPipeBL:
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+    db 2,10,10,38,38,38,10,10,10,37,37,37,37,37,37,37
+ArtPipeBR:
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+    db 37,37,37,37,37,37,37,37,10,10,10,10,10,2,2,2
+ArtStair:
+    db 34,34,34,34,34,34,34,34,34,34,34,34,34,34,34,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 34,32,32,32,32,32,32,32,32,32,32,32,32,32,32,6
+    db 6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6
+ArtPole:
+    db 16
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+ArtBanner:
+    db 16
+    db 0,0,0,0,0,0,14,14,14,14,0,0,0,0,0,0
+    db 0,0,0,0,0,0,14,14,14,14,0,0,0,0,0,0
+    db 0,0,0,0,0,0,14,14,14,14,0,0,0,0,0,0
+    db 12,12,12,12,12,12,12,15,8,0,0,0,0,0,0,0
+    db 0,12,12,12,12,12,12,15,8,0,0,0,0,0,0,0
+    db 0,0,12,12,12,12,12,15,8,0,0,0,0,0,0,0
+    db 0,0,0,12,12,12,12,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,12,12,12,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,12,12,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,12,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,15,8,0,0,0,0,0,0,0
+ArtCloud:
+    db 16
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,15,15,15,15,15,15,15,0,0,0,0,0
+    db 0,0,15,15,15,15,15,15,15,15,15,15,15,0,0,0
+    db 0,15,15,15,15,15,15,15,15,15,15,15,15,15,15,0
+    db 0,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15
+    db 0,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15
+    db 0,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15
+    db 0,15,15,15,15,15,15,15,15,15,15,15,15,15,15,0
+    db 0,0,0,39,39,39,39,39,39,39,39,39,39,39,39,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+ArtCastle:
+    db 16
+    db 8,7,7,7,0,0,0,0,7,7,39,7,0,0,0,0
+    db 8,7,7,7,0,0,0,0,7,7,39,7,0,0,0,0
+    db 8,7,7,7,0,0,0,0,7,7,39,7,0,0,0,0
+    db 8,8,8,8,0,0,0,0,8,8,8,8,0,0,0,0
+    db 8,7,7,7,7,39,7,7,7,7,39,7,7,7,7,8
+    db 8,7,7,7,7,39,7,7,7,7,39,7,7,7,7,8
+    db 8,7,7,7,7,39,7,7,7,7,39,7,7,7,7,8
+    db 8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8
+    db 8,7,7,7,7,39,7,7,7,7,39,7,7,7,7,8
+    db 8,7,7,7,7,39,7,7,7,7,39,7,7,7,7,8
+    db 8,7,7,7,7,39,7,7,7,7,39,7,7,7,7,8
+    db 8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8
+    db 8,7,7,7,7,39,7,7,7,7,39,7,7,7,7,8
+    db 8,7,7,7,7,39,7,7,7,7,39,7,7,7,7,8
+    db 8,7,7,7,7,39,7,7,7,7,39,7,7,7,7,8
+    db 8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8
+ArtDoor:
+    db 16
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    db 0,0,0,0,0,8,8,8,8,8,8,0,0,0,0,0
+    db 0,0,0,0,0,8,8,8,8,8,8,0,0,0,0,0
+    db 0,0,0,0,0,8,8,8,8,8,8,0,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+    db 0,0,0,0,8,8,8,8,8,8,8,8,0,0,0,0
+
+; Eight custom VGA colours from index 32. Components use 0..63.
+scenery_palette:
+    db 36,19,9, 25,12,5, 54,36,10, 45,22,49
+    db 39,14,8, 9,43,23, 26,59,24, 40,52,62
+SCENERY_PALETTE_BYTES equ $ - scenery_palette
+
+SetSceneryPalette:
+    push ax
+    push cx
+    push dx
+    push si
+    mov  dx, 03C8h
+    mov  al, 32
+    out  dx, al
+    inc  dx
+    mov  si, scenery_palette
+    mov  cx, SCENERY_PALETTE_BYTES
+.component:
+    mov  al, [si]
+    out  dx, al
+    inc  si
+    loop .component
+    pop  si
+    pop  dx
+    pop  cx
+    pop  ax
+    ret
+
+; Accent bar beneath the active title-menu row.
+DrawMenuHighlight:
+    push ax
+    push dx
+    mov  dx, 100
+    cmp  byte [menu_choice], 0
+    je   .row
+    mov  dx, 121
+.row:
+    mov  ax, COLOR_GOLD
+    push ax
+    mov  ax, 1
+    push ax
+    mov  ax, 40
+    push ax
+    push dx
+    mov  ax, 140
+    push ax
+    call FillRect
+    pop  dx
+    pop  ax
+    ret
+
+; Title decoration uses the same tiles and sprite renderer as gameplay.
+DrawTitleScene:
+    call DrawPanel
+    push ax
+    push bx
+    mov  bx, 0
+.strip:
+    mov  ax, ArtGrass
+    push ax
+    mov  ax, 160
+    push ax
+    push bx
+    call BlitTile
+    mov  ax, ArtDirt
+    push ax
+    mov  ax, 176
+    push ax
+    push bx
+    call BlitTile
+    add  bx, TILE_SIZE
+    cmp  bx, SCREEN_WIDTH
+    jb   .strip
+    xor  ax, ax
+    push ax
+    mov  ax, SpriteSmallStand
+    push ax
+    mov  ax, 144
+    push ax
+    mov  ax, 33
+    push ax
+    call DrawSprite
+    xor  ax, ax
+    push ax
+    mov  ax, SpriteGoombaWalk
+    push ax
+    mov  ax, 144
+    push ax
+    mov  ax, 270
+    push ax
+    call DrawSprite
+    pop  bx
+    pop  ax
+    ret
+
+; Clouds scroll at half camera speed. The castle is a background landmark.
+DrawScenery:
+    push ax
+    push bx
+    push cx
+    push dx
+    mov  bx, [camera_x]
+    shr  bx, 1
+    neg  bx
+    add  bx, 30
+    mov  cx, 7
+.cloud:
+    cmp  bx, -TILE_SIZE
+    jle  .next
+    cmp  bx, SCREEN_WIDTH
+    jge  .next
+    xor  ax, ax
+    push ax
+    mov  ax, ArtCloud
+    push ax
+    mov  ax, 34
+    test cl, 1
+    jz   .cloud_y
+    mov  ax, 49
+.cloud_y:
+    push ax
+    push bx
+    call DrawSprite
+.next:
+    add  bx, 86
+    loop .cloud
+    cmp  word [camera_x], 577
+    jb   .done
+    mov  bx, 896
+    sub  bx, [camera_x]
+    xor  ax, ax
+    push ax
+    mov  ax, ArtCastle
+    push ax
+    mov  ax, 112
+    push ax
+    push bx
+    call DrawSprite
+    xor  ax, ax
+    push ax
+    mov  ax, ArtCastle
+    push ax
+    mov  ax, 128
+    push ax
+    push bx
+    call DrawSprite
+    xor  ax, ax
+    push ax
+    mov  ax, ArtCastle
+    push ax
+    mov  ax, 144
+    push ax
+    push bx
+    call DrawSprite
+    xor  ax, ax
+    push ax
+    mov  ax, ArtDoor
+    push ax
+    mov  ax, 144
+    push ax
+    push bx
+    call DrawSprite
+.done:
+    pop  dx
+    pop  cx
+    pop  bx
+    pop  ax
+    ret
+
+; SI bitmap, BX x, DX y. A 3x5 glyph drawn using 2x2 pixels.
+DrawLargeGlyph:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    mov  ch, 5
+.row:
+    mov  cl, [si]
+    mov  al, 4
+    push bx
+.bit:
+    test cl, al
+    jz   .next
+    push ax
+    mov  ax, COLOR_GOLD
+    push ax
+    mov  ax, 2
+    push ax
+    push ax
+    push dx
+    push bx
+    call FillRect
+    pop  ax
+.next:
+    add  bx, 2
+    shr  al, 1
+    jnz  .bit
+    pop  bx
+    inc  si
+    add  dx, 2
+    dec  ch
+    jnz  .row
+    pop  si
+    pop  dx
+    pop  cx
+    pop  bx
+    pop  ax
+    ret
+
+%if DEMO_KEYS
+HandleDemoKeys:
+    xor  al, al
+    xchg al, [key_pressed+KEY_F1]
+    test al, al
+    jz   .coins
+    call ResetGameClock
+    mov  word [time_left], 5
+.coins:
+    xor  al, al
+    xchg al, [key_pressed+KEY_F2]
+    test al, al
+    jz   .done
+    mov  byte [coin_count], 99
+.done:
+    ret
+%endif
 
 ; This stack is inside the resized block; DOS frees both blocks on exit.
     align 2, db 0
